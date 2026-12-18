@@ -6,9 +6,12 @@ import {
   ChevronRight,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
+  Library,
   Pencil,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,6 +20,7 @@ import { isImeComposing } from '@/lib/keyboard';
 import {
   baseName,
   canMoveFolderInto,
+  existingFolders,
   foldersAfterMove,
   parentOf,
   planMoveDocument,
@@ -32,6 +36,7 @@ import {
 import type { Document } from '../types';
 
 interface DocumentTreeProps {
+  modern?: boolean;
   documents: Document[];
   selectedIds: string[];
   onSelectionChange: (ids: string[]) => void;
@@ -158,6 +163,7 @@ function NameInput({
           e.preventDefault();
           onSubmit(value);
         } else if (e.key === 'Escape') {
+          e.preventDefault();
           onCancel();
         }
       }}
@@ -172,6 +178,7 @@ function NameInput({
 }
 
 export default function DocumentTree({
+  modern = false,
   documents,
   selectedIds,
   onSelectionChange,
@@ -190,9 +197,33 @@ export default function DocumentTree({
   const [dragged, setDragged] = useState<Dragged | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [course, setCourse] = useState('');
+  const [search, setSearch] = useState('');
+  const [moveEditor, setMoveEditor] = useState<{ key: string; target: string } | null>(null);
   const busy = working !== null; // see the `working` prop
 
   const tree = useMemo(() => buildTree(documents, folders), [documents, folders]);
+  const courses = tree.children.filter((node) => node.type === 'folder');
+  const activeCourse = modern && courses.some((node) => node.path === course) ? course : '';
+  const query = modern ? search.trim().toLowerCase() : '';
+  const matchingPaths = new Set<string>();
+  if (query) {
+    for (const doc of documents) {
+      if (!baseName(doc.filename).toLowerCase().includes(query)) continue;
+      for (let path = doc.filename; path && !matchingPaths.has(path); path = parentOf(path)) {
+        matchingPaths.add(path);
+      }
+    }
+  }
+  const visibleChildren = (children: TreeNode[]) =>
+    query ? children.filter((node) => matchingPaths.has(node.path)) : children;
+  const visibleRoots = visibleChildren(
+    activeCourse ? courses.filter((node) => node.path === activeCourse) : tree.children,
+  );
+  const moveDestinations = useMemo(() => [
+    TOP_LEVEL,
+    ...Array.from(existingFolders(documents, folders)).sort((a, b) => a.localeCompare(b)),
+  ], [documents, folders]);
 
   const expand = (path: string) => {
     if (path) setExpandedFolders((prev) => new Set(prev).add(path));
@@ -262,6 +293,8 @@ export default function DocumentTree({
   };
 
   const startCreate = (parent: string) => {
+    setSearch('');
+    if (!parent) setCourse('');
     setEditing({ mode: 'create', parent });
     setError(null);
     expand(parent);
@@ -396,7 +429,7 @@ export default function DocumentTree({
   const createRow = (parent: string, depth: number) => (
     <div
       key={`new:${parent}`}
-      className="flex items-center gap-2 px-3 py-2 bg-columbia-50"
+      className="flex items-center gap-2 px-3 py-2 bg-columbia-50 dark:bg-columbia-900/35"
       style={{ paddingLeft: `${depth * 1.5 + 0.75}rem` }}
     >
       <FolderPlus className="w-4 h-4 text-amber-500 flex-shrink-0" />
@@ -404,125 +437,193 @@ export default function DocumentTree({
     </div>
   );
 
+  const moveToggle = (node: TreeNode) => {
+    if (!modern) return null;
+    const key = node.document ? `file:${node.document.id}` : `folder:${node.path}`;
+    return (
+      <button
+        type="button"
+        className="document-action p-1.5 rounded"
+        disabled={busy}
+        aria-label={`Move ${node.name}`}
+        aria-expanded={moveEditor?.key === key}
+        title="Move to…"
+        onClick={() => setMoveEditor((current) => current?.key === key
+          ? null
+          : { key, target: parentOf(node.path) })}
+      >
+        <FolderInput className="h-4 w-4" aria-hidden="true" />
+      </button>
+    );
+  };
+
+  const renderMoveEditor = (node: TreeNode) => {
+    const key = node.document ? `file:${node.document.id}` : `folder:${node.path}`;
+    if (!modern || moveEditor?.key !== key) return null;
+    const currentFolder = parentOf(node.path);
+    const destinations = moveDestinations.filter((path) =>
+      node.type === 'file' || canMoveFolderInto(node.path, path));
+
+    return (
+      <form className="workspace-move" onSubmit={(event) => {
+        event.preventDefault();
+        if (busy || moveEditor.target === currentFolder || !destinations.includes(moveEditor.target)) return;
+        const target = moveEditor.target;
+        setMoveEditor(null);
+        if (node.type === 'file' && node.document) {
+          void run(planMoveDocument(documents, node.document.id, target));
+        } else {
+          void run(planMoveFolder(documents, node.path, target, folders), node.path);
+        }
+      }}>
+        <select
+          aria-label={`Destination for ${node.name}`}
+          value={moveEditor.target}
+          onChange={(event) => setMoveEditor({ key, target: event.target.value })}
+          disabled={busy}
+        >
+          {destinations.map((path) => <option key={path} value={path}>{path || 'Top level'}</option>)}
+        </select>
+        <button type="submit" disabled={busy || moveEditor.target === currentFolder}>Move</button>
+        <button type="button" onClick={() => setMoveEditor(null)} aria-label="Cancel move">
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </form>
+    );
+  };
+
   const renderNode = (node: TreeNode, depth: number = 0) => {
     if (node.type === 'file' && node.document) {
       const doc = node.document;
       const isSelected = selectedIds.includes(doc.id);
       const isDragged = dragged?.kind === 'document' && dragged.id === doc.id;
-      const paddingLeft = `${depth * 1.5 + 2.25}rem`; // 1.5rem per level, past the folder chevron
+      const paddingLeft = modern ? `${Math.min(depth, 4) * .55 + .5}rem` : `${depth * 1.5 + 2.25}rem`;
 
       return (
-        <div
-          key={`file:${doc.id}`}
-          draggable={!busy}
-          onDragStart={(e) => startDrag(e, { kind: 'document', id: doc.id })}
-          onDragEnd={endDrag}
-          className={`flex items-center gap-2.5 px-3 py-2.5 hover:bg-columbia-50 group transition-colors ${
-            isSelected ? 'bg-blue-50/50' : 'bg-white'
-          } ${isDragged ? 'opacity-50' : ''}`}
-          style={{ paddingLeft }}
-        >
+        <div key={`file:${doc.id}`}>
           <div
-            className={`w-5 h-5 rounded border-2 flex items-center justify-center cursor-pointer transition-all ${
-              isSelected
-                ? 'bg-columbia-600 border-columbia-600 shadow-sm'
-                : 'border-slate-400 hover:border-columbia-500 hover:shadow-sm'
-            }`}
-            onClick={() => toggleDocument(doc.id)}
+            draggable={!busy}
+            onDragStart={(e) => startDrag(e, { kind: 'document', id: doc.id })}
+            onDragEnd={endDrag}
+            className={`document-row flex items-center gap-2.5 px-3 py-2.5 hover:bg-columbia-50 dark:hover:bg-columbia-900/40 group transition-colors ${
+              isSelected ? 'bg-blue-50/50 dark:bg-columbia-900/25' : 'bg-white dark:bg-slate-900'
+            } ${isDragged ? 'opacity-50' : ''}`}
+            style={{ paddingLeft }}
           >
-            {isSelected && <Check className="w-3.5 h-3.5 text-white font-bold" />}
-          </div>
-          <FileText className={`w-4 h-4 flex-shrink-0 ${isSelected ? 'text-columbia-600' : 'text-slate-500'}`} />
-          <div className="flex-1 min-w-0" title={`${doc.filename}\n${doc.chunks} chunk${doc.chunks !== 1 ? 's' : ''}`}>
-            <p
-              className={`text-sm truncate cursor-pointer hover:text-columbia-600 transition-colors font-medium ${
-                isSelected ? 'text-slate-800' : 'text-slate-700'
+            <button
+              type="button"
+              aria-label={`Include ${node.name} in search`}
+              aria-pressed={isSelected}
+              className={`w-5 h-5 shrink-0 rounded border-2 flex items-center justify-center cursor-pointer transition-all ${
+                isSelected
+                  ? 'bg-columbia-600 border-columbia-600 shadow-sm'
+                  : 'border-slate-400 hover:border-columbia-500 hover:shadow-sm'
               }`}
               onClick={() => toggleDocument(doc.id)}
             >
-              {node.name}
-            </p>
-            <p className="text-xs text-slate-500 font-medium truncate">
-              {doc.chunks} chunk{doc.chunks !== 1 ? 's' : ''} • {doc.filename}
-            </p>
+              {isSelected && <Check className="w-3.5 h-3.5 text-white font-bold" />}
+            </button>
+            <FileText className={`w-4 h-4 flex-shrink-0 ${isSelected ? 'text-columbia-600 dark:text-columbia-300' : 'text-slate-500 dark:text-slate-400'}`} />
+            <div className="flex-1 min-w-0" title={`${doc.filename}\n${doc.chunks} chunk${doc.chunks !== 1 ? 's' : ''}`}>
+              <p
+                className={`text-sm truncate cursor-pointer hover:text-columbia-600 dark:hover:text-columbia-200 transition-colors font-medium ${
+                  isSelected ? 'text-slate-800 dark:text-slate-100' : 'text-slate-700 dark:text-slate-200'
+                }`}
+                onClick={() => toggleDocument(doc.id)}
+              >
+                {node.name}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">
+                {modern ? parentOf(doc.filename) || 'Top level'
+                  : `${doc.chunks} chunk${doc.chunks !== 1 ? 's' : ''} • ${doc.filename}`}
+              </p>
+            </div>
+            {moveToggle(node)}
+            <button
+              onClick={() => void deleteDocument(doc.id)}
+              disabled={busy}
+              className="document-action opacity-0 group-hover:opacity-100 p-1.5 hover:bg-red-50 dark:hover:bg-red-950/50 rounded transition-all"
+              title="Delete document"
+            >
+              <Trash2 className="w-4 h-4 text-red-500 hover:text-red-600" />
+            </button>
           </div>
-          <button
-            onClick={() => void deleteDocument(doc.id)}
-            disabled={busy}
-            className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-red-50 rounded transition-all"
-            title="Delete document"
-          >
-            <Trash2 className="w-4 h-4 text-red-500 hover:text-red-600" />
-          </button>
+          {renderMoveEditor(node)}
         </div>
       );
     }
 
     if (node.type === 'folder') {
-      const isExpanded = expandedFolders.has(node.path);
+      const isExpanded = query !== '' || node.path === activeCourse || expandedFolders.has(node.path);
       const folderDocIds = node.documentIds;
       const allFolderSelected = folderDocIds.length > 0 && folderDocIds.every((id) => selectedIds.includes(id));
       const someFolderSelected = folderDocIds.some((id) => selectedIds.includes(id)) && !allFolderSelected;
       const isRenaming = editing?.mode === 'rename' && editing.path === node.path;
       const isDropTarget = dropTarget === node.path;
-      const paddingLeft = `${depth * 1.5 + 0.75}rem`;
+      const paddingLeft = modern ? `${Math.min(depth, 4) * .55 + .5}rem` : `${depth * 1.5 + 0.75}rem`;
 
       return (
         <div key={`folder:${node.path}`}>
           <div
             draggable={!busy && !isRenaming}
+            data-drop-target={isDropTarget}
             onDragStart={(e) => startDrag(e, { kind: 'folder', path: node.path })}
             onDragEnd={endDrag}
             onDragEnter={(e) => dragEnter(e, node.path)}
             onDragOver={(e) => dragOver(e, node.path)}
             onDragLeave={(e) => dragLeave(e, node.path)}
             onDrop={(e) => drop(e, node.path)}
-            className={`flex items-center gap-2 px-3 py-2.5 cursor-pointer group transition-colors ${
-              isDropTarget ? 'bg-columbia-100 ring-2 ring-inset ring-columbia-400' : 'bg-white hover:bg-columbia-50'
+            className={`document-row flex items-center gap-2 px-3 py-2.5 group transition-colors ${
+              isDropTarget ? 'bg-columbia-100 dark:bg-columbia-900/60 ring-2 ring-inset ring-columbia-400' : 'bg-white dark:bg-slate-900 hover:bg-columbia-50 dark:hover:bg-columbia-900/40'
             }`}
             style={{ paddingLeft }}
           >
-            <div
-              className="flex items-center gap-2 flex-1 min-w-0"
-              onClick={() => {
-                if (!isRenaming) toggleFolder(node.path);
-              }}
-            >
-              {isExpanded ? (
-                <ChevronDown className="w-4 h-4 text-slate-600 flex-shrink-0" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-slate-600 flex-shrink-0" />
-              )}
-              {isExpanded ? (
-                <FolderOpen className="w-4 h-4 text-amber-500 flex-shrink-0" />
-              ) : (
-                <Folder className="w-4 h-4 text-amber-500 flex-shrink-0" />
-              )}
+            <div className="flex items-center gap-2 flex-1 min-w-0">
               {isRenaming ? (
                 <NameInput initial={node.name} onSubmit={submitName} onCancel={() => setEditing(null)} />
               ) : (
-                <span
-                  className="text-sm font-medium text-slate-700 flex-1 truncate"
-                  title={
-                    folderDocIds.length === 0
-                      ? 'Empty folder: kept in this browser until you move a document into it'
-                      : node.path
-                  }
+                <button
+                  type="button"
+                  className="flex flex-1 min-w-0 items-center gap-2 text-left"
+                  aria-expanded={isExpanded}
+                  aria-disabled={query !== '' || node.path === activeCourse || undefined}
+                  onClick={() => {
+                    if (!query && node.path !== activeCourse) toggleFolder(node.path);
+                  }}
                 >
-                  {node.name}
-                </span>
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-slate-600 dark:text-slate-300 flex-shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-600 dark:text-slate-300 flex-shrink-0" />
+                  )}
+                  {isExpanded ? (
+                    <FolderOpen className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                  ) : (
+                    <Folder className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                  )}
+                    <span
+                      className="text-sm font-medium text-slate-700 dark:text-slate-200 flex-1 truncate"
+                      title={
+                        folderDocIds.length === 0
+                          ? 'Empty folder: kept in this browser until you move a document into it'
+                          : node.path
+                      }
+                    >
+                      {node.name}
+                    </span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{folderDocIds.length}</span>
+                </button>
               )}
-              <span className="text-xs font-medium text-slate-500">{folderDocIds.length}</span>
             </div>
             {!isRenaming && (
               <>
                 <button
                   onClick={() => startCreate(node.path)}
                   disabled={busy}
-                  className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-columbia-100 rounded transition-all"
+                  className="document-action opacity-0 group-hover:opacity-100 p-1.5 hover:bg-columbia-100 dark:hover:bg-columbia-900/60 rounded transition-all"
                   title="New folder inside"
                 >
-                  <FolderPlus className="w-4 h-4 text-columbia-600" />
+                  <FolderPlus className="w-4 h-4 text-columbia-600 dark:text-columbia-300" />
                 </button>
                 <button
                   onClick={() => {
@@ -530,13 +631,16 @@ export default function DocumentTree({
                     setError(null);
                   }}
                   disabled={busy}
-                  className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-columbia-100 rounded transition-all"
+                  className="document-action opacity-0 group-hover:opacity-100 p-1.5 hover:bg-columbia-100 dark:hover:bg-columbia-900/60 rounded transition-all"
                   title="Rename folder"
                 >
-                  <Pencil className="w-4 h-4 text-columbia-600" />
+                  <Pencil className="w-4 h-4 text-columbia-600 dark:text-columbia-300" />
                 </button>
                 {folderDocIds.length > 0 && (
-                  <div
+                  <button
+                    type="button"
+                    aria-label={`Include all of ${node.name} in search`}
+                    aria-pressed={someFolderSelected ? 'mixed' : allFolderSelected}
                     className={`w-5 h-5 rounded border-2 flex items-center justify-center cursor-pointer transition-all opacity-0 group-hover:opacity-100 ${
                       allFolderSelected
                         ? 'bg-columbia-600 border-columbia-600 shadow-sm opacity-100'
@@ -550,12 +654,13 @@ export default function DocumentTree({
                     {(allFolderSelected || someFolderSelected) && (
                       <Check className="w-3.5 h-3.5 text-white font-bold" />
                     )}
-                  </div>
+                  </button>
                 )}
+                {moveToggle(node)}
                 <button
                   onClick={() => deleteFolder(node)}
                   disabled={busy}
-                  className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-red-50 rounded transition-all"
+                  className="document-action opacity-0 group-hover:opacity-100 p-1.5 hover:bg-red-50 dark:hover:bg-red-950/50 rounded transition-all"
                   title="Delete folder"
                 >
                   <Trash2 className="w-4 h-4 text-red-500 hover:text-red-600" />
@@ -563,10 +668,11 @@ export default function DocumentTree({
               </>
             )}
           </div>
+          {renderMoveEditor(node)}
           {isExpanded && (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {editing?.mode === 'create' && editing.parent === node.path && createRow(node.path, depth + 1)}
-              {node.children.map((child) => renderNode(child, depth + 1))}
+              {visibleChildren(node.children).map((child) => renderNode(child, depth + 1))}
             </div>
           )}
         </div>
@@ -582,60 +688,88 @@ export default function DocumentTree({
   // overflow-clip, unlike overflow-hidden, still rounds the corners without becoming the
   // header's scroll container, so the sticky header pins to the sidebar's scrolling.
   return (
-    <div className="border-2 border-slate-300 rounded-lg overflow-clip shadow-sm">
-      {/* The header doubles as the "top level" drop target while dragging, and stays in
-          view while the tree scrolls. It keeps one height either way, so nothing shifts
-          under the cursor. */}
-      <div
-        onDragEnter={(e) => dragEnter(e, TOP_LEVEL)}
-        onDragOver={(e) => dragOver(e, TOP_LEVEL)}
-        onDragLeave={(e) => dragLeave(e, TOP_LEVEL)}
-        onDrop={(e) => drop(e, TOP_LEVEL)}
-        className={`sticky top-0 z-10 flex items-center justify-between gap-2 h-9 px-3 border-b ${
-          dragged
-            ? dropTarget === TOP_LEVEL
-              ? 'bg-columbia-100 border-columbia-400 text-columbia-800'
-              : 'bg-columbia-50 border-dashed border-columbia-300 text-columbia-700'
-            : 'bg-slate-50 border-slate-200'
-        }`}
-      >
-        {dragged ? (
-          <span className="flex-1 text-xs text-center">Drop here to move to the top level</span>
-        ) : (
-          <>
-            <span className="text-xs text-slate-500">
-              {isEmpty ? 'Your documents' : 'Drag to move documents and folders'}
-            </span>
-            <button
-              onClick={() => startCreate(TOP_LEVEL)}
-              disabled={busy}
-              className="flex items-center gap-1 text-xs font-medium text-columbia-700 hover:text-columbia-800 disabled:opacity-50"
-              title="New folder"
-            >
-              <FolderPlus className="w-4 h-4" />
-              New folder
+    <>
+      {modern && (
+        <nav className="workspace-library-nav" aria-label="Courses and documents">
+          <button type="button" aria-pressed={!activeCourse} onClick={() => { setCourse(''); setSearch(''); }}>
+            <Library className="h-4 w-4" aria-hidden="true" />
+            All documents
+          </button>
+          <h3>Courses</h3>
+          {courses.length === 0 && <p>Create a folder to organize a course.</p>}
+          {courses.map((node) => (
+            <button key={node.path} type="button" aria-pressed={activeCourse === node.path}
+              onClick={() => { setCourse(node.path); setSearch(''); }}>
+              <Folder className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-left" title={node.name}>{node.name}</span>
+              <span>{node.documentIds.length}</span>
             </button>
+          ))}
+          <label className="workspace-search">
+            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <input type="search" aria-label="Find a document" placeholder="Find a document" value={search}
+              onChange={(event) => setSearch(event.target.value)} />
+          </label>
+        </nav>
+      )}
+      <div className="document-tree border-2 border-slate-300 dark:border-slate-600 rounded-lg overflow-clip shadow-sm">
+        {/* The header doubles as the "top level" drop target while dragging, and stays in
+            view while the tree scrolls. It keeps one height either way, so nothing shifts
+            under the cursor. */}
+        <div
+          onDragEnter={(e) => dragEnter(e, TOP_LEVEL)}
+          onDragOver={(e) => dragOver(e, TOP_LEVEL)}
+          onDragLeave={(e) => dragLeave(e, TOP_LEVEL)}
+          onDrop={(e) => drop(e, TOP_LEVEL)}
+          className={`sticky top-0 z-10 flex items-center justify-between gap-2 h-9 px-3 border-b ${
+            dragged
+              ? dropTarget === TOP_LEVEL
+                ? 'bg-columbia-100 dark:bg-columbia-900/60 border-columbia-400 text-columbia-800 dark:text-columbia-200'
+                : 'bg-columbia-50 dark:bg-columbia-900/35 border-dashed border-columbia-300 text-columbia-700 dark:text-columbia-300'
+              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          {dragged ? (
+            <span className="flex-1 text-xs text-center">Drop here to move to the top level</span>
+          ) : (
+            <>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {modern ? 'Documents' : isEmpty ? 'Your documents' : 'Drag to move documents and folders'}
+              </span>
+              <button
+                onClick={() => startCreate(TOP_LEVEL)}
+                disabled={busy}
+                className="flex items-center gap-1 text-xs font-medium text-columbia-700 dark:text-columbia-300 hover:text-columbia-800 dark:hover:text-columbia-200 disabled:opacity-50"
+                title="New folder"
+              >
+                <FolderPlus className="w-4 h-4" />
+                New folder
+              </button>
           </>
         )}
       </div>
       {error && (
-        <div role="alert" className="flex items-start gap-2 px-3 py-2 text-xs text-red-700 bg-red-50 border-b border-red-200">
+        <div role="alert" className="flex items-start gap-2 px-3 py-2 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border-b border-red-200 dark:border-red-800">
           <span className="flex-1">{error}</span>
           <button onClick={() => setError(null)} aria-label="Dismiss" title="Dismiss">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
-      <div className="divide-y divide-slate-100">
+      <div className="divide-y divide-slate-100 dark:divide-slate-800">
         {editing?.mode === 'create' && editing.parent === TOP_LEVEL && createRow(TOP_LEVEL, 0)}
-        {tree.children.map((child) => renderNode(child, 0))}
+        {visibleRoots.map((child) => renderNode(child, 0))}
       </div>
       {isEmpty && !editing && (
         <p className="text-sm text-slate-400 text-center py-4">
           No documents yet. Upload some to get started!
         </p>
       )}
-      {working && <p className="px-3 py-1.5 text-xs text-slate-500 border-t border-slate-100">{working}</p>}
+      {!isEmpty && visibleRoots.length === 0 && query && (
+        <p className="px-3 py-4 text-sm text-slate-500 dark:text-slate-400">No matching documents.</p>
+      )}
+      {working && <p className="px-3 py-1.5 text-xs text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800">{working}</p>}
     </div>
+    </>
   );
 }

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileText,
   FolderUp,
+  GraduationCap,
   Menu,
   MessageSquarePlus,
   Send,
@@ -13,9 +14,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useDropzone, type DropEvent } from 'react-dropzone';
 import ReactMarkdown from 'react-markdown';
+import AppearanceControls, { useWorkspaceLayout } from './components/AppearanceControls';
 import DocumentTree from './components/DocumentTree';
 import PasswordGate from './components/PasswordGate';
 import SetupDiagnostics from './components/SetupDiagnostics';
@@ -31,6 +33,7 @@ import type {
   UploadResponse,
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
+import { isImeComposing } from '@/lib/keyboard';
 import { summarizeUploads } from '@/lib/upload-summary';
 import {
   DESELECTED_KEY,
@@ -57,6 +60,13 @@ import {
 // under Vercel's 4.5MB body limit, and each request finishes well under the
 // 60s function cap — so large documents index across many short calls.
 const EMBED_BATCH_SIZE = 25;
+const desktopQuery = '(min-width: 768px)';
+
+function subscribeToDesktop(notify: () => void) {
+  const media = window.matchMedia(desktopQuery);
+  media.addEventListener('change', notify);
+  return () => media.removeEventListener('change', notify);
+}
 
 /**
  * Embed and store an extracted document one batch at a time.
@@ -116,6 +126,12 @@ function writeStoredList(key: string, list: string[]): void {
 }
 
 export default function Home() {
+  const modern = useWorkspaceLayout() === 'modern';
+  const desktop = useSyncExternalStore(
+    subscribeToDesktop,
+    () => window.matchMedia(desktopQuery).matches,
+    () => false,
+  );
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -135,7 +151,8 @@ export default function Home() {
   // describes (e.g. a Public Blob store) takes longer to read than a 5-second banner.
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(320); // Default 320px (was w-80 = 20rem = 320px)
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(320);
   const [isResizing, setIsResizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -144,6 +161,8 @@ export default function Home() {
   const [expandedSources, setExpandedSources] = useState<Set<number>>(new Set());
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const closeSidebarRef = useRef<HTMLButtonElement>(null);
   // The latest lists, for code that reads them after an await or from a callback made
   // once (processFiles), where the state it closes over can be out of date.
   const documentsRef = useRef<Document[]>([]);
@@ -667,6 +686,42 @@ export default function Home() {
   ];
 
   const searchScope = scopeLabel(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
+  const drawerOpen = !desktop && mobileSidebarOpen;
+  const libraryVisible = desktop ? sidebarOpen : drawerOpen;
+  const inputPlaceholder = !documentsLoaded
+    ? (documentsError ?? 'Loading your documents...')
+    : documents.length === 0
+      ? 'Upload documents to get started...'
+      : searchScope === 'no documents'
+        ? 'No documents ticked: tick one in the sidebar to search it...'
+        : `Ask about ${searchScope}...`;
+
+  useEffect(() => {
+    if (drawerOpen) closeSidebarRef.current?.focus();
+  }, [drawerOpen]);
+
+  const closeDrawer = () => {
+    setMobileSidebarOpen(false);
+    requestAnimationFrame(() => sidebarToggleRef.current?.focus());
+  };
+
+  const handleDrawerKeys = (event: KeyboardEvent<HTMLElement>) => {
+    if (!drawerOpen || event.defaultPrevented || isImeComposing(event.nativeEvent)) return;
+    if (event.key === 'Escape') {
+      closeDrawer();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+    )).filter((control) => control.tabIndex >= 0 && control.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
 
   const handleNewChat = () => {
     if (messages.length > 0 && !confirm('Start a new chat? Current conversation will be cleared.')) {
@@ -676,6 +731,7 @@ export default function Home() {
     setInput('');
     setError(null);
     setExpandedSources(new Set());
+    if (drawerOpen) closeDrawer();
   };
 
   const toggleSources = (messageIndex: number) => {
@@ -724,9 +780,9 @@ export default function Home() {
 
   return (
     <PasswordGate>
-      <div className="flex flex-col h-screen">
+      <div className="copilot flex flex-col h-dvh">
         {diagnostics && !diagnostics.ok && <SetupDiagnostics result={diagnostics} />}
-        <div className="flex flex-1 min-h-0 bg-slate-50">
+        <div className="copilot-body flex flex-1 min-h-0 bg-slate-50 dark:bg-slate-950">
         {/* Error Banner */}
         {error && (
           <div className="fixed top-0 left-0 right-0 z-50 bg-red-500 text-white px-4 py-2 text-center text-sm">
@@ -746,66 +802,88 @@ export default function Home() {
           onSave={setSettings}
         />
 
-        {/* Sidebar */}
+        {drawerOpen && <div className="library-backdrop" onClick={closeDrawer} aria-hidden="true" />}
         <aside
-          className="bg-white border-r border-slate-200 flex flex-col overflow-hidden flex-shrink-0 relative"
+          id="document-library"
+          aria-label="Document library"
+          role={drawerOpen ? 'dialog' : undefined}
+          aria-modal={drawerOpen || undefined}
+          inert={!libraryVisible}
+          data-open={libraryVisible}
+          className="document-library bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 flex flex-col overflow-hidden flex-shrink-0 relative"
+          onKeyDown={handleDrawerKeys}
           style={{
-            width: sidebarOpen ? `${sidebarWidth}px` : '0px',
-            transition: isResizing ? 'none' : 'width 0.3s'
+            width: desktop ? (sidebarOpen ? `${sidebarWidth}px` : '0px') : undefined,
+            transition: desktop && !isResizing ? 'width 0.3s' : undefined,
           }}
         >
-          <div className="p-4 border-b border-slate-200">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-semibold text-slate-800">Documents</h2>
+          <div className="library-header p-4 border-b border-slate-200 dark:border-slate-700">
+            <div className="library-heading flex items-center justify-between gap-2 mb-4">
+              <h2 className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                {modern && <GraduationCap className="h-5 w-5" aria-hidden="true" />}
+                {modern ? 'MBA Copilot' : 'Documents'}
+              </h2>
               <button
-                onClick={() => setSidebarOpen(false)}
-                className="p-1 hover:bg-slate-100 rounded lg:hidden"
+                ref={closeSidebarRef}
+                onClick={closeDrawer}
+                aria-label="Close document library"
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded md:hidden"
               >
-                <X className="w-4 h-4 text-slate-500" />
+                <X className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               </button>
             </div>
 
-            {/* Upload Area */}
-            <div
-              {...getRootProps()}
-              className={`border-2 border-dashed rounded-lg p-4 text-center cursor-pointer transition-colors
-                ${isDragActive ? 'border-columbia-500 bg-columbia-50' : 'border-slate-300 hover:border-columbia-400 hover:bg-slate-50'}
-                ${uploadsOff ? 'opacity-50 cursor-not-allowed' : ''}`}
-            >
-              <input {...getInputProps()} />
-              <Upload className="w-6 h-6 mx-auto mb-2 text-slate-400" />
-              <p className="text-sm text-slate-600">
-                {isDragActive ? 'Drop files here' : 'Drag & drop files'}
-              </p>
-              <p className="text-xs text-slate-400 mt-1">PDF, DOCX, PPTX, TXT, MD, CSV</p>
-            </div>
+            {modern && (
+              <button type="button" className="workspace-new-chat" onClick={handleNewChat}>
+                <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
+                New chat
+              </button>
+            )}
 
-            {/* Folder Upload Button */}
-            <input
-              ref={folderInputRef}
-              type="file"
-              webkitdirectory=""
-              multiple
-              className="hidden"
-              onChange={handleFolderUpload}
-            />
-            <button
-              onClick={() => folderInputRef.current?.click()}
-              disabled={uploadsOff}
-              className="w-full mt-2 flex items-center justify-center gap-2 px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50"
-            >
-              <FolderUp className="w-4 h-4" />
-              Upload Folder
-            </button>
+            <div className="library-upload-actions">
+              <div
+                {...getRootProps({ role: 'button', 'aria-label': 'Upload files', 'aria-disabled': uploadsOff })}
+                data-dragging={isDragActive}
+                className={`library-drop border-2 border-dashed rounded-lg p-4 text-center cursor-pointer transition-colors
+                  ${isDragActive ? 'border-columbia-500 bg-columbia-50 dark:bg-columbia-900/35' : 'border-slate-300 dark:border-slate-600 hover:border-columbia-400 hover:bg-slate-50'}
+                  ${uploadsOff ? 'opacity-50 cursor-not-allowed' : ''}`}
+              >
+                <input {...getInputProps()} />
+                <Upload className="w-6 h-6 mx-auto mb-2 text-slate-400" />
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {isDragActive ? 'Drop files here' : modern ? 'Upload files' : 'Drag & drop files'}
+                </p>
+                {!modern && <p className="text-xs text-slate-400 mt-1">PDF, DOCX, PPTX, TXT, MD, CSV</p>}
+              </div>
+
+              {/* Folder Upload Button */}
+              <input
+                ref={folderInputRef}
+                type="file"
+                webkitdirectory=""
+                multiple
+                className="hidden"
+                onChange={handleFolderUpload}
+              />
+              <button
+                onClick={() => folderInputRef.current?.click()}
+                disabled={uploadsOff}
+                className="library-folder-upload w-full mt-2 flex items-center justify-center gap-2 px-3 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <FolderUp className="w-4 h-4" />
+                Upload Folder
+              </button>
+            </div>
 
             {uploadStatus && (
               <p
+                role="status"
                 className={`mt-2 text-sm ${
                   uploadStatus.startsWith('✓')
-                    ? 'text-green-600'
+                    ? 'text-green-600 dark:text-green-400'
                     : uploadStatus.startsWith('✗')
-                    ? 'text-red-600'
-                    : 'text-slate-600'
+                    ? 'text-red-600 dark:text-red-300'
+                    : 'text-slate-600 dark:text-slate-300'
                 }`}
               >
                 {uploadStatus}
@@ -813,7 +891,7 @@ export default function Home() {
             )}
 
             {uploadError && (
-              <div role="alert" className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700">
+              <div role="alert" className="mt-2 rounded border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/50 p-2 text-sm text-red-700 dark:text-red-300">
                 <p>{uploadError}</p>
                 <button onClick={() => setUploadError(null)} className="mt-1 text-xs underline">
                   Dismiss
@@ -823,9 +901,10 @@ export default function Home() {
           </div>
 
           {/* Document Tree */}
-          <div className="flex-1 overflow-y-auto p-4">
+          <div className="library-content flex-1 overflow-y-auto p-4">
             {/* Always shown, so a student can create folders before uploading anything */}
             <DocumentTree
+              modern={modern}
               documents={documents}
               selectedIds={selectedDocIds}
               onSelectionChange={changeSelection}
@@ -839,7 +918,7 @@ export default function Home() {
           </div>
 
           {/* Resize Handle */}
-          {sidebarOpen && (
+          {desktop && sidebarOpen && (
             <div
               onMouseDown={handleMouseDown}
               className="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-columbia-400 transition-colors group"
@@ -853,25 +932,29 @@ export default function Home() {
         </aside>
 
         {/* Main Chat Area */}
-        <main className="flex-1 flex flex-col min-w-0">
+        <main className="copilot-main flex-1 flex flex-col min-w-0" inert={drawerOpen}>
           {/* Header */}
-          <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-4 flex items-center gap-4">
+          <header className="copilot-header bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 px-4 sm:px-6 py-4 flex items-center gap-4">
             <button
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
-              title={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+              ref={sidebarToggleRef}
+              onClick={() => desktop ? setSidebarOpen(!sidebarOpen) : setMobileSidebarOpen(true)}
+              aria-controls="document-library"
+              aria-expanded={libraryVisible}
+              aria-label={libraryVisible ? 'Close document library' : 'Open document library'}
+              className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+              title={libraryVisible ? 'Close document library' : 'Open document library'}
             >
-              <Menu className="w-5 h-5 text-slate-600" />
+              <Menu className="w-5 h-5 text-slate-600 dark:text-slate-300" />
             </button>
-            <div className="flex-1">
-              <h1 className="text-xl font-semibold text-slate-800">MBA Copilot</h1>
+            <div className="copilot-heading flex-1 min-w-0">
+              <h1 className="text-xl font-semibold text-slate-800 dark:text-slate-100">{modern ? 'Chat' : 'MBA Copilot'}</h1>
               <div className="flex items-center gap-3">
-                <p className="text-sm text-slate-500 hidden sm:block">
+                {!modern && <p className="text-sm text-slate-500 dark:text-slate-400 hidden sm:block">
                   Searching {searchScope}
-                </p>
+                </p>}
                 {messages.length > 0 && (
-                  <div className="hidden sm:flex items-center gap-2">
-                    <div className="w-32 h-2 bg-slate-200 rounded-full overflow-hidden">
+                  <div className="context-meter hidden sm:flex items-center gap-2">
+                    <div className="w-32 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
                       <div
                         className={`h-full transition-all duration-300 ${
                           tokenStats.percentage > 80
@@ -886,10 +969,10 @@ export default function Home() {
                     <span
                       className={`text-xs font-medium ${
                         tokenStats.percentage > 80
-                          ? 'text-red-600'
+                          ? 'text-red-600 dark:text-red-300'
                           : tokenStats.percentage > 50
-                          ? 'text-yellow-600'
-                          : 'text-slate-500'
+                          ? 'text-yellow-600 dark:text-yellow-400'
+                          : 'text-slate-500 dark:text-slate-400'
                       }`}
                       title={`${tokenStats.totalTokens.toLocaleString()} / ${tokenStats.contextLimit.toLocaleString()} tokens`}
                     >
@@ -899,40 +982,41 @@ export default function Home() {
                 )}
               </div>
             </div>
-            <button
+            <AppearanceControls />
+            {(!modern || !desktop || !libraryVisible) && <button
               onClick={handleNewChat}
-              className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
+              className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
               title="New Chat"
             >
-              <MessageSquarePlus className="w-5 h-5 text-slate-600" />
-            </button>
+              <MessageSquarePlus className="w-5 h-5 text-slate-600 dark:text-slate-300" />
+            </button>}
             <button
               onClick={() => setSettingsOpen(true)}
-              className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
+              className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
               title="Settings"
             >
-              <Settings className="w-5 h-5 text-slate-600" />
+              <Settings className="w-5 h-5 text-slate-600 dark:text-slate-300" />
             </button>
           </header>
 
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="chat-scroll flex-1 overflow-y-auto p-4 sm:p-6">
             {messages.length === 0 ? (
-              <div className="max-w-2xl mx-auto text-center py-8 sm:py-12">
+              <div className="chat-empty max-w-2xl mx-auto text-center py-8 sm:py-12">
                 <Sparkles className="w-12 h-12 mx-auto mb-4 text-columbia-500" />
-                <h2 className="text-2xl font-semibold text-slate-800 mb-2">
-                  Welcome to MBA Copilot
+                <h2 className="text-2xl font-semibold text-slate-800 dark:text-slate-100 mb-2">
+                  {modern ? 'What are you studying today?' : 'Welcome to MBA Copilot'}
                 </h2>
-                <p className="text-slate-600 mb-8">
-                  Upload your course materials and ask questions. I&apos;ll help you understand
-                  concepts, summarize readings, and prepare for discussions.
+                <p className="text-slate-600 dark:text-slate-300 mb-8">
+                  {modern ? 'Ask a question about your course materials.'
+                    : 'Upload your course materials and ask questions. I’ll help you understand concepts, summarize readings, and prepare for discussions.'}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {suggestedQuestions.map((q, i) => (
                     <button
                       key={i}
                       onClick={() => setInput(q)}
-                      className="p-3 text-left text-sm text-slate-600 bg-white border border-slate-200 rounded-lg hover:border-columbia-400 hover:bg-columbia-50 transition-colors"
+                      className="chat-suggestion p-3 text-left text-sm text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-columbia-400 hover:bg-columbia-50 dark:hover:bg-columbia-900/40 transition-colors"
                     >
                       {q}
                     </button>
@@ -940,31 +1024,33 @@ export default function Home() {
                 </div>
               </div>
             ) : (
-              <div className="max-w-3xl mx-auto space-y-6">
+              <div className="chat-history max-w-3xl mx-auto space-y-6">
                 {messages.map((msg, i) => (
                   <div
                     key={i}
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[90%] sm:max-w-[85%] ${
+                      data-message-role={msg.role}
+                      className={`chat-message min-w-0 max-w-[90%] sm:max-w-[85%] ${
                         msg.role === 'user'
                           ? 'bg-columbia-600 text-white'
-                          : 'bg-white border border-slate-200'
+                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700'
                       } rounded-2xl px-4 py-3 shadow-sm`}
                     >
                       <div
                         className={`markdown-content ${
-                          msg.role === 'user' ? 'text-white' : 'text-slate-700'
+                          msg.role === 'user' ? 'text-white' : 'text-slate-700 dark:text-slate-200'
                         }`}
                       >
                         <ReactMarkdown>{msg.content}</ReactMarkdown>
                       </div>
                       {msg.sources && msg.sources.length > 0 && (
-                        <div className="mt-4 pt-4 border-t border-slate-200">
+                        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">
                           <button
                             onClick={() => toggleSources(i)}
-                            className="flex items-center gap-2 text-xs font-semibold text-slate-700 uppercase tracking-wide hover:text-columbia-600 transition-colors w-full"
+                            aria-expanded={expandedSources.has(i)}
+                            className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 uppercase tracking-wide hover:text-columbia-600 dark:hover:text-columbia-200 transition-colors w-full"
                           >
                             {expandedSources.has(i) ? (
                               <ChevronDown className="w-4 h-4 text-columbia-500" />
@@ -975,7 +1061,7 @@ export default function Home() {
                             Sources Used ({msg.sources.length})
                           </button>
                           {msg.weakMatches && (
-                            <p className="mt-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                            <p className="mt-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
                               No passage reached your Minimum Relevance setting, so these are the closest
                               matches. Your documents may not answer this question.
                             </p>
@@ -985,21 +1071,21 @@ export default function Home() {
                               {msg.sources.map((source, j) => (
                                 <div
                                   key={j}
-                                  className="bg-gradient-to-r from-slate-50 to-slate-100 border border-slate-200 rounded-lg p-3 hover:shadow-sm transition-shadow"
+                                  className="citation-card bg-gradient-to-r from-slate-50 dark:from-slate-800 to-slate-100 dark:to-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3 hover:shadow-sm transition-shadow"
                                 >
                                   <div className="flex items-start justify-between mb-2">
                                     <div className="flex items-center gap-2 flex-1">
-                                      <FileText className="w-3.5 h-3.5 text-columbia-600 flex-shrink-0" />
-                                      <span className="font-semibold text-slate-800 text-xs">
+                                      <FileText className="w-3.5 h-3.5 text-columbia-600 dark:text-columbia-300 flex-shrink-0" />
+                                      <span className="font-semibold text-slate-800 dark:text-slate-100 text-xs break-all">
                                         {source.filename}
                                       </span>
                                     </div>
-                                    <span className="text-xs font-bold text-columbia-600 bg-columbia-100 px-2 py-0.5 rounded-full">
+                                    <span className="text-xs font-bold text-columbia-600 dark:text-columbia-300 bg-columbia-100 dark:bg-columbia-900/60 px-2 py-0.5 rounded-full">
                                       {Math.round(source.score * 100)}%
                                     </span>
                                   </div>
                                   {source.text && (
-                                    <p className="text-xs text-slate-600 leading-relaxed italic border-l-2 border-columbia-300 pl-3 py-1 bg-white/50 rounded">
+                                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed italic border-l-2 border-columbia-300 pl-3 py-1 bg-white/50 dark:bg-slate-950/40 rounded">
                                       &ldquo;{source.text.length > 200 ? source.text.substring(0, 200) + '...' : source.text}&rdquo;
                                     </p>
                                   )}
@@ -1014,7 +1100,7 @@ export default function Home() {
                 ))}
                 {isLoading && (
                   <div className="flex justify-start">
-                    <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-sm">
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl px-4 py-3 shadow-sm">
                       <div className="flex gap-1.5">
                         <div className="w-2 h-2 bg-slate-400 rounded-full loading-dot" />
                         <div className="w-2 h-2 bg-slate-400 rounded-full loading-dot" />
@@ -1029,26 +1115,28 @@ export default function Home() {
           </div>
 
           {/* Input */}
-          <div className="border-t border-slate-200 bg-white p-4">
-            <form onSubmit={handleSubmit} className="max-w-3xl mx-auto flex gap-3">
-              <input
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={
-                  !documentsLoaded
-                    ? (documentsError ?? 'Loading your documents...')
-                    : documents.length === 0
-                      ? 'Upload documents to get started...'
-                      : searchScope === 'no documents'
-                        ? 'No documents ticked: tick one in the sidebar to search it...'
-                        : `Ask about ${searchScope}...`
-                }
-                className="flex-1 px-4 py-3 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-columbia-500 focus:border-transparent transition-shadow"
-                disabled={isLoading}
-              />
+          <div className="composer-wrap border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4">
+            <form onSubmit={handleSubmit} className="copilot-composer max-w-3xl mx-auto flex gap-3">
+                <textarea
+                  aria-label="Ask your copilot"
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && (!modern || !event.shiftKey) && !isImeComposing(event.nativeEvent)) {
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  placeholder={inputPlaceholder}
+                  rows={modern ? 2 : 1}
+                  wrap={modern ? 'soft' : 'off'}
+                  className={modern ? undefined : 'flex-1 min-w-0 resize-none px-4 py-3 border border-slate-300 dark:border-slate-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-columbia-500 focus:border-transparent transition-shadow'}
+                  disabled={isLoading}
+                />
+              {modern && <span className="composer-scope">Searching {searchScope}</span>}
               <button
                 type="submit"
+                aria-label="Send message"
                 disabled={!input.trim() || isLoading || !documentsLoaded}
                 className="px-4 py-3 bg-columbia-600 text-white rounded-xl hover:bg-columbia-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 title={documentsLoaded ? 'Send message' : 'Waiting for your documents to load'}

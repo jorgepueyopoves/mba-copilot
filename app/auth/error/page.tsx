@@ -24,25 +24,25 @@ function ErrorContent() {
     'An error occurred during authentication.';
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="bg-white rounded-2xl shadow-lg p-8 w-full max-w-md">
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-lg p-8 w-full max-w-md">
         <div className="flex justify-center mb-6">
           <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center">
-            <AlertCircle className="w-8 h-8 text-red-600" />
+            <AlertCircle className="w-8 h-8 text-red-600 dark:text-red-300" />
           </div>
         </div>
 
-        <h1 className="text-2xl font-semibold text-center text-slate-800 mb-2">
+        <h1 className="text-2xl font-semibold text-center text-slate-800 dark:text-slate-100 mb-2">
           Authentication Error
         </h1>
 
-        <p className="text-slate-600 text-center mb-6">
+        <p className="text-slate-600 dark:text-slate-300 text-center mb-6">
           {errorMessage}
         </p>
 
         {error && (
-          <div className="mb-6 p-4 bg-slate-100 rounded-lg">
-            <p className="text-xs text-slate-500 font-mono">
+          <div className="mb-6 p-4 bg-slate-100 dark:bg-slate-800 rounded-lg">
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
               Error code: {error}
             </p>
           </div>
@@ -66,8 +66,8 @@ function ErrorContent() {
 export default function AuthErrorPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="text-slate-500">Loading...</div>
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <div className="text-slate-500 dark:text-slate-400">Loading...</div>
       </div>
     }>
       <ErrorContent />

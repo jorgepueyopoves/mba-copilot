@@ -39,25 +39,25 @@ export default function SignInPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="bg-white rounded-2xl shadow-lg p-8 w-full max-w-md">
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-lg p-8 w-full max-w-md">
         <div className="flex justify-center mb-6">
-          <div className="w-16 h-16 bg-columbia-100 rounded-full flex items-center justify-center">
-            <Lock className="w-8 h-8 text-columbia-600" />
+          <div className="w-16 h-16 bg-columbia-100 dark:bg-columbia-900/60 rounded-full flex items-center justify-center">
+            <Lock className="w-8 h-8 text-columbia-600 dark:text-columbia-300" />
           </div>
         </div>
 
-        <h1 className="text-2xl font-semibold text-center text-slate-800 mb-2">
+        <h1 className="text-2xl font-semibold text-center text-slate-800 dark:text-slate-100 mb-2">
           Welcome to MBA Copilot
         </h1>
-        <p className="text-slate-500 text-center mb-6">
+        <p className="text-slate-500 dark:text-slate-400 text-center mb-6">
           Sign in to continue
         </p>
 
         <form onSubmit={handleSubmit}>
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">
                 Password
               </label>
               <div className="relative">
@@ -65,7 +65,7 @@ export default function SignInPage() {
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-4 py-3 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-columbia-500 focus:border-transparent pl-11"
+                  className="w-full px-4 py-3 border border-slate-300 dark:border-slate-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-columbia-500 focus:border-transparent pl-11"
                   placeholder="Enter your password"
                   required
                   autoFocus

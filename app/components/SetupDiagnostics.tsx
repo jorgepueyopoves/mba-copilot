@@ -15,12 +15,12 @@ export default function SetupDiagnostics({ result }: { result: DiagnosticsResult
   }
 
   return (
-    <div className="border-b-2 border-amber-300 bg-amber-50 px-4 py-3">
+    <div className="border-b-2 border-amber-300 bg-amber-50 dark:bg-amber-950/45 px-4 py-3">
       <div className="flex items-start gap-3">
         <AlertTriangle className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-600" />
         <div className="min-w-0">
           <p className="font-semibold text-amber-900">Setup needs attention</p>
-          <ul className="mt-1 space-y-1 text-sm text-amber-800">
+          <ul className="mt-1 space-y-1 text-sm text-amber-800 dark:text-amber-200">
             {failed.map((check) => (
               <li key={check.name}>
                 <span className="font-medium">{check.name}:</span> {check.detail}

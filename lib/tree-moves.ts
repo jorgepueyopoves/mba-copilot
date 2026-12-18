@@ -91,7 +91,7 @@ const isInside = (path: string, folder: string): boolean => path.startsWith(`${f
 const where = (folder: string): string => (folder ? `in "${folder}"` : 'at the top level');
 
 /** Every folder that exists: those documents sit in, the empty ones, and their parents. */
-function existingFolders(docs: readonly DocRef[], emptyFolders: readonly string[]): Set<string> {
+export function existingFolders(docs: readonly DocRef[], emptyFolders: readonly string[]): Set<string> {
   const folders = new Set<string>();
   const addWithParents = (folder: string) => {
     for (let path = folder; path && !folders.has(path); path = parentOf(path)) folders.add(path);
